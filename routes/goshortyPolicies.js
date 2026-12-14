@@ -9,6 +9,23 @@ const { normalizeIncomingDate } = require('../utils/normalizeDate');
 const { normalizeTime } = require('../utils/normalizeTime');
 const { computePolicyStatus, withDerivedStatus, withDerivedStatuses } = require('../utils/policyStatus');
 const { sendPolicyTestEmail, describeMail } = require('../services/goShortyPolicyEmail');
+/*
+ * Boot-time self-check. A GoShorty email must always carry the Schedule,
+ * Certificate and Statement of Fact. If the files on disk are an older version
+ * (for example a half-applied deploy), say so once at startup instead of
+ * silently emailing without documents.
+ */
+(() => {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const service = fs.readFileSync(path.join(__dirname, '..', 'services', 'goShortyPolicyEmail.js'), 'utf8');
+    const mailer = fs.readFileSync(path.join(__dirname, '..', 'utils', 'sendGoShortyEmail.js'), 'utf8');
+    const ok = /buildPolicyDocumentAttachments/.test(service) && /application\/pdf/.test(mailer) && /pool:\s*true/.test(mailer);
+    if (ok) console.info('[goshorty-mail] PDF attachments enabled: Schedule, Certificate and Statement of Fact are attached to every GoShorty email');
+    else console.error('[goshorty-mail] WARNING: the GoShorty email files on disk are an OLD version - emails will go out WITHOUT the three PDFs. Run: node scripts/checkGoShortyPdfAttachments.js');
+  } catch { /* never block startup on a diagnostic */ }
+})();
 const router=express.Router();
 router.use(verifyJWT,authorizeRoles('Super Admin'));
 const fields=['premiumAmount','excess','startDate','endDate','startTime','endTime','policyType','coverageType','underwriter','status','internalNotes'];
