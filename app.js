@@ -97,6 +97,7 @@ const loginLimiter = rateLimit({
 app.use("/api/auth", authRoutes);
 app.use("/api/vehicles", verifyJWT, vehicleRoutes);
 app.use("/api/policies", verifyJWT, policyRoutes);
+app.use("/api/goshorty-policies", require("./routes/goshortyPolicies"));
 app.use("/api/customers", customerRoutes);
 app.use("/api/management", managementRoutes);
 app.use("/api/cuvvafy-pricing", cuvvafyPricingRoutes);

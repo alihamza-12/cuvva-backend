@@ -1,7 +1,9 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
+const { randomInt } = require("crypto");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
+const GoShortyUser = require("../models/GoShortyUser");
 const { verifyJWT, authorizeRoles } = require("../middlewares/auth");
 const { normalizeCaseFields } = require("../utils/normalizeCase");
 const { parseCardLast4 } = require("../utils/normalizeCardLast4");
@@ -45,7 +47,49 @@ router.post(
         address,
         phone,
         lastFourDigits,
+        project,
       } = normalizeCaseFields(req.body || {});
+
+      // Omitted project preserves the existing Cuvva API contract.
+      if (project !== undefined && project !== "cuvva" && project !== "goshorty") {
+        return res.status(400).json({ message: "Invalid project selection." });
+      }
+      const isGoShorty = project === "goshorty";
+      if (isGoShorty && req.user.role !== "Super Admin") {
+        return res.status(403).json({ message: "Only a Super Admin may create GoShorty users." });
+      }
+      if (isGoShorty && !["Customer", "Sub Admin"].includes(role)) {
+        return res.status(400).json({ message: "Invalid GoShorty account role." });
+      }
+      if (isGoShorty && (typeof fullName !== "string" || !fullName.trim() || typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()))) {
+        return res.status(400).json({ message: "A valid name and email are required." });
+      }
+      // Never use Cuvva’s legacy fallback password for new GoShorty records.
+      // Prevent the legacy save hook from mistaking supplied text for a hash.
+      if (isGoShorty && (typeof password !== "string" || password.trim().length < 6 || Buffer.byteLength(password, "utf8") > 72 || password.startsWith("$2"))) {
+        return res.status(400).json({ message: "Provide a password of at least 6 characters and no more than 72 UTF-8 bytes." });
+      }
+      if (isGoShorty && role === "Customer") {
+        const validDate = typeof dateOfBirth === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth) &&
+          !Number.isNaN(Date.parse(dateOfBirth)) && new Date(dateOfBirth).toISOString().slice(0, 10) === dateOfBirth;
+        if (!validDate || !["Male", "Female", "Other", "Prefer not to say"].includes(gender) ||
+            typeof drivingLicenceNumber !== "string" || !drivingLicenceNumber.trim() ||
+            !address || typeof address !== "object" || Array.isArray(address) ||
+            ["line1", "city", "postcode"].some(field => typeof address[field] !== "string" || !address[field].trim()) ||
+            ["line2", "county"].some(field => address[field] != null && typeof address[field] !== "string") ||
+            (phone != null && typeof phone !== "string")) {
+          return res.status(400).json({ message: "Enter valid customer details and address." });
+        }
+      }
+      if (isGoShorty && durationDays != null && durationDays !== "" &&
+          (!/^\d+$/.test(String(durationDays)) || !Number.isSafeInteger(Number(durationDays)) || Number(durationDays) < 1 || Number(durationDays) > 36500)) {
+        return res.status(400).json({ message: "Duration must be a positive whole number of days." });
+      }
+      if (isGoShorty && expiresAt && Number.isNaN(new Date(expiresAt).getTime())) {
+        return res.status(400).json({ message: "Invalid expiry date." });
+      }
+      const AccountModel = isGoShorty ? GoShortyUser : User;
+      if (isGoShorty) await GoShortyUser.init();
 
       if (role === "Super Admin") {
         return res.status(400).json({
@@ -104,7 +148,7 @@ router.post(
         }
       }
 
-      const userExists = await User.findOne({ email: email.toLowerCase() });
+      const userExists = await AccountModel.findOne({ email: isGoShorty ? email.toLowerCase().trim() : email.toLowerCase() });
       if (userExists) {
         return res
           .status(400)
@@ -116,7 +160,7 @@ router.post(
         .toUpperCase();
       if (
         role === "Customer" &&
-        (await User.findOne({
+        (await AccountModel.findOne({
           role: "Customer",
           drivingLicenceNumber: normalizedLicence,
         })
@@ -140,7 +184,7 @@ router.post(
         calculatedExpiry = new Date(expiresAt);
       }
 
-      const newUser = new User({
+      const newUser = new AccountModel({
         fullName,
         email: email.toLowerCase(),
         password: plainPassword,
@@ -176,11 +220,22 @@ router.post(
             : undefined,
       });
 
-      await newUser.save();
+      if (isGoShorty && role === "Customer") {
+        // A unique index handles concurrent collisions; never assign or modify legacy records.
+        let saved = false;
+        for (let attempt = 0; attempt < 30; attempt++) {
+          newUser.clientReference = `${String(randomInt(100000000)).padStart(8, "0")}/001`;
+          try { await newUser.save(); saved = true; break; }
+          catch (error) { if (error.code !== 11000 || !error.keyPattern?.clientReference) throw error; }
+        }
+        if (!saved) return res.status(503).json({ message: "Unable to allocate a client reference; retry." });
+      } else await newUser.save();
 
       res.status(201).json({
         success: true,
-        message: `${role} account registered successfully by ${req.user.role}.`,
+        message: isGoShorty
+          ? `GoShorty ${role} account created.`
+          : `${role} account registered successfully by ${req.user.role}.`,
         user: {
           id: newUser._id,
           fullName: newUser.fullName,
@@ -188,6 +243,7 @@ router.post(
           role: newUser.role,
           expiresAt: newUser.expiresAt,
           lastFourDigits: newUser.lastFourDigits,
+          ...(isGoShorty ? { project: "goshorty", clientReference: newUser.clientReference } : {}),
         },
       });
     } catch (error) {

@@ -1,6 +1,7 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const User = require("../models/User");
+const GoShortyUser = require("../models/GoShortyUser");
 const Policy = require("../models/Policy");
 const AuditLog = require("../models/AuditLog");
 const NotificationDelivery = require("../models/NotificationDelivery");
@@ -8,6 +9,33 @@ const CustomerVehicleHistory = require("../models/CustomerVehicleHistory");
 const { verifyJWT, authorizeRoles } = require("../middlewares/auth");
 
 const router = express.Router();
+router.use("/goshorty-users", require("./goshortyManagement"));
+
+// GoShorty records remain restricted to the authenticated creator.
+// Existing Cuvva lists and policy selection remain untouched.
+router.get(
+  "/goshorty-users",
+  verifyJWT,
+  authorizeRoles("Super Admin"),
+  async (req, res, next) => {
+    try {
+      const rawPage = req.query.page === undefined ? "1" : req.query.page;
+      if (typeof rawPage !== "string" || !/^[1-9]\d{0,5}$/.test(rawPage)) {
+        return res.status(400).json({ message: "Invalid page." });
+      }
+      const page = Number(rawPage), limit = 50;
+      const filter = { project: "goshorty", createdBy: req.user._id };
+      await GoShortyUser.updateMany({ ...filter, status: "Suspended", suspendedUntil: { $ne: null, $lte: new Date() } }, { $set: { status: "Active", suspendedAt: null, suspendedUntil: null, suspendedBy: null } });
+      const directory = req.query.directory === "1";
+      const [users, total] = await Promise.all([
+        GoShortyUser.find(filter).select(directory ? "fullName email role status createdAt createdBy suspendedAt suspendedUntil suspendedBy expiresAt phone additionalPhones address lastFourDigits drivingLicenceNumber clientReference" : "fullName email role status createdAt createdBy")
+          .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).populate(directory ? { path: "createdBy", select: "fullName role" } : []).populate(directory ? { path: "suspendedBy", select: "fullName role" } : []).lean(),
+        GoShortyUser.countDocuments(filter),
+      ]);
+      return res.status(200).json({ success: true, users, page, limit, total });
+    } catch (error) { return next(error); }
+  },
+);
 
 router.get(
   "/subadmins",
