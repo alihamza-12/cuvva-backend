@@ -8,17 +8,68 @@
 const PDFDocument = require("pdfkit");
 const {
   PAGE, FONT, COLOR, asset, longDate, scheduleStamp,
-  drawRunningHead, drawUnderwriterFootnotes, watermarkPanel, para, fitLine, registerFonts,
+  drawRunningHead, drawUnderwriterFootnotes, para, fitLine, registerFonts,
 } = require("../lib/layout");
 const {
   CERTIFICATE_PERSONS_PREAMBLE, CERTIFICATE_USE, CERTIFICATE_CERTIFY,
   CERTIFICATE_CHANGE, CERTIFICATE_EUROPE,
 } = require("../lib/content");
 
-const TILE = "CERTIFICATE OF MOTOR INSURANCE";
 const L = 43.2;
 const R = 552.1;
 const W = R - L;
+
+/** Draw one certificate panel with the repeated, diagonal, dynamic watermark. */
+const watermarkPanel = (doc, x, y, width, height, insuredAndReg) => {
+  const watermark = String(insuredAndReg || "").trim().toUpperCase();
+  const font = FONT.reg;
+  const fontSize = 6.3;
+  const tracking = 1.15;
+  const pitch = 8.4;
+
+  doc.save();
+  doc.rect(x, y, width, height).fill("#FFFFFF");
+
+  if (watermark) {
+    const tile = `${watermark}  `;
+    doc.font(font).fontSize(fontSize);
+    const tileWidth = doc.widthOfString(tile, { characterSpacing: tracking });
+    const centerX = x + width / 2;
+    const centerY = y + height / 2;
+    const reach = Math.hypot(width, height) + tileWidth;
+    const rows = Math.ceil((reach * 2) / pitch);
+    const copies = Math.ceil((reach * 2) / tileWidth) + 3;
+    const longLine = tile.repeat(copies);
+    const ux = Math.SQRT1_2;
+    const uy = -Math.SQRT1_2;
+    const vx = Math.SQRT1_2;
+    const vy = Math.SQRT1_2;
+
+    doc.save();
+    doc.rect(x, y, width, height).clip();
+    doc.fillColor("#A6A6A6");
+    for (let row = -rows; row <= rows; row += 1) {
+      const across = row * pitch;
+      const phase = (((-row * pitch) % tileWidth) + tileWidth) % tileWidth;
+      const along = -reach - phase;
+      const originX = centerX + ux * along + vx * across;
+      const originY = centerY + uy * along + vy * across;
+      doc.save();
+      doc.translate(originX, originY);
+      doc.rotate(-45);
+      doc.font(font).fontSize(fontSize).fillColor("#A6A6A6");
+      doc.text(longLine, 0, 0, {
+        lineBreak: false,
+        characterSpacing: tracking,
+      });
+      doc.restore();
+    }
+    doc.restore();
+  }
+
+  doc.restore();
+  doc.lineWidth(0.53).strokeColor(COLOR.black).rect(x, y, width, height).stroke();
+};
 
 const buildCertificate = (policy, options = {}) => {
   const documentName = options.documentName || "A_KGPCXCRT";
@@ -44,8 +95,10 @@ const buildCertificate = (policy, options = {}) => {
   doc.fontSize(14.4).text("CERTIFICATE OF MOTOR INSURANCE", 0, 97.0, { width: PAGE.width, align: "center" });
   doc.fontSize(10).text(policy.underwriter, 0, 125.0, { width: PAGE.width, align: "center" });
 
+  const watermarkText = `${policy.insured.name} ${policy.vehicle.registration}`;
+
   // Document number / date issued
-  watermarkPanel(doc, 40.1, 146.9, 508.6, 21.4, null);
+  watermarkPanel(doc, 40.1, 146.9, 508.6, 21.4, watermarkText);
   doc.font(FONT.reg).fontSize(8).fillColor(COLOR.black).text("Document Number", 46.8, 154.1);
   doc.font(FONT.bold).text(policy.policyNumber, 124.7, 154.5);
   doc.font(FONT.reg).text("Date Issued", 414.0, 154.1);
@@ -54,13 +107,13 @@ const buildCertificate = (policy, options = {}) => {
   // 1 — registration mark
   section(doc, "1.", 33.1, 173.1);
   doc.font(FONT.reg).text("Registration Mark of Vehicle", 48.5, 173.1);
-  watermarkPanel(doc, 40.3, 183.8, 507.9, 21.1, TILE);
+  watermarkPanel(doc, 40.3, 183.8, 507.9, 21.1, watermarkText);
   doc.font(FONT.bold).text(policy.vehicle.registration, 62.4, 192.0);
 
   // 2 — name of insured
   section(doc, "2.", 32.6, 209.6);
   doc.font(FONT.reg).text("Name of Insured", 48.0, 209.3);
-  watermarkPanel(doc, 40.3, 218.9, 507.9, 21.3, TILE);
+  watermarkPanel(doc, 40.3, 218.9, 507.9, 21.3, watermarkText);
   doc.font(FONT.bold).text(policy.insured.name, 62.4, 227.6);
 
   // 3 / 4 — effective + expiry
@@ -70,23 +123,23 @@ const buildCertificate = (policy, options = {}) => {
   section(doc, "4.", 352.1, 254.2);
   doc.font(FONT.reg).text("Date of Expiry of Insurance", 364.6, 254.0);
 
-  watermarkPanel(doc, 40.8, 264.5, 187.7, 21.8, TILE);
-  watermarkPanel(doc, 360.9, 264.5, 187.8, 21.8, TILE);
+  watermarkPanel(doc, 40.8, 264.5, 187.7, 21.8, watermarkText);
+  watermarkPanel(doc, 360.9, 264.5, 187.8, 21.8, watermarkText);
   doc.font(FONT.bold).text(scheduleStamp(policy.startDate, policy.startTime), 62.4, 273.0);
   doc.text(scheduleStamp(policy.endDate, policy.endTime), 382.7, 273.0);
 
   // 5 — person or persons entitled to drive
   section(doc, "5.", 32.6, 290.0);
   doc.font(FONT.reg).text("Person or Persons Entitled to Drive", 47.8, 290.0);
-  watermarkPanel(doc, 40.8, 300.0, 507.4, 108.5, TILE);
+  watermarkPanel(doc, 40.8, 300.0, 507.4, 108.5, watermarkText);
   let personsY = 304.6;
-  for (const line of CERTIFICATE_PERSONS_PREAMBLE) {
+  for (const line of CERTIFICATE_PERSONS_PREAMBLE || []) {
     doc.font(FONT.reg).fontSize(8).text(line, 47.5, personsY);
     personsY += 8.6;
   }
   doc.font(FONT.bold).text(policy.insured.name, 62.4, 322.6);
   let driverY = 331.2;
-  for (const driver of policy.drivers) {
+  for (const driver of policy.drivers || []) {
     doc.font(FONT.bold).text(driver, 62.4, driverY);
     driverY += 8.6;
   }
@@ -94,15 +147,15 @@ const buildCertificate = (policy, options = {}) => {
   // 6 — limitations to use (wording chosen from the policy's permitted use)
   section(doc, "6.", 32.6, 411.9);
   doc.font(FONT.reg).text("Limitations to Use subject to the Exclusions Below", 47.8, 411.9);
-  watermarkPanel(doc, 41.3, 421.4, 506.4, 108.3, TILE);
+  watermarkPanel(doc, 41.3, 421.4, 506.4, 108.3, watermarkText);
   const useClause = policy.permittedUse === "pleasure" ? CERTIFICATE_USE.pleasure : CERTIFICATE_USE.business;
   let useY = 430.3;
-  for (const line of useClause) {
+  for (const line of useClause || []) {
     doc.font(FONT.bold).fontSize(8).text(line, 62.4, useY);
     useY += 10;
   }
   useY += 10;
-  for (const line of CERTIFICATE_USE.exclusions) {
+  for (const line of CERTIFICATE_USE.exclusions || []) {
     doc.font(FONT.bold).text(line, 62.4, useY);
     useY += 10;
   }
@@ -142,7 +195,7 @@ const buildCertificate = (policy, options = {}) => {
   drawRunningHead(doc, policy, { variant: "Short Period", documentName });
   doc.lineWidth(0.5).strokeColor(COLOR.black).rect(32.4, 24.7, 522.5, 798.1).stroke();
   let europeY = 101.5;
-  for (const block of CERTIFICATE_EUROPE) {
+  for (const block of CERTIFICATE_EUROPE || []) {
     europeY = para(doc, block.lead, 55.9, europeY, { size: 8, leading: 13, bold: true, width: 470 }).bottom;
     europeY = para(doc, block.a, 55.9, europeY + 4, { size: 8, leading: 13, bold: true, width: 470 }).bottom;
     europeY = para(doc, block.b, 55.9, europeY + 2, { size: 8, leading: 13, bold: true, width: 470 }).bottom;
