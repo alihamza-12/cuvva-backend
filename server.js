@@ -8,6 +8,8 @@ const {
   startPolicyRetentionCleaner,
 } = require("./utils/cron/policyRetentionCleaner");
 
+const { startGoShortyPolicyLifecycle } = require("./utils/cron/goShortyPolicyLifecycle");
+
 const PORT = process.env.PORT || 3000;
 
 async function start() {
@@ -22,6 +24,7 @@ async function start() {
 
   startPolicyStatusUpdater();
   startPolicyRetentionCleaner();
+  startGoShortyPolicyLifecycle();
 
   /*
    * Startup self-check for the delete endpoints.

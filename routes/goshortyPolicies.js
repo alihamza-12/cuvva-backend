@@ -7,7 +7,8 @@ const Vehicle = require('../models/Vehicle');
 const { verifyJWT, authorizeRoles } = require('../middlewares/auth');
 const { normalizeIncomingDate } = require('../utils/normalizeDate');
 const { normalizeTime } = require('../utils/normalizeTime');
-const { computePolicyStatus, withDerivedStatus, withDerivedStatuses } = require('../utils/policyStatus');
+const { computePolicyStatus, withDerivedStatus, withDerivedStatuses } = require('../utils/goShortyPolicyStatus');
+const { policyDateTimeToInstant } = require('../utils/policyDateTime');
 const { sendPolicyTestEmail, describeMail } = require('../services/goShortyPolicyEmail');
 /*
  * Boot-time self-check. A GoShorty email must always carry the Schedule,
@@ -39,7 +40,7 @@ function prepare(body,old={}) {
  for(const f of ['premiumAmount','excess']) {const n=Number(data[f]);if(data[f]==='' || !Number.isFinite(n) || (f==='premiumAmount'?n<=0:n<0)) throw Error(`Invalid ${f}.`);out[f]=n;}
  for(const f of ['startDate','endDate']) {let v=data[f]; if(v instanceof Date) v=v.toISOString().slice(0,10); const d=normalizeIncomingDate(v);if(!d || !/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(Date.parse(d)) || new Date(d).toISOString().slice(0,10)!==d)throw Error('Invalid policy date.');out[f]=new Date(d);}
  for(const f of ['startTime','endTime']) {const t=normalizeTime(data[f]);if(t===null)throw Error('Invalid policy time.');out[f]=t;}
- const start=new Date(`${out.startDate.toISOString().slice(0,10)}T${out.startTime}:00Z`).getTime();const end=new Date(`${out.endDate.toISOString().slice(0,10)}T${out.endTime}:00Z`).getTime();if(start>=end)throw Error('Policy end time must be later than start time.');
+ const start=policyDateTimeToInstant(out.startDate,out.startTime),end=policyDateTimeToInstant(out.endDate,out.endTime);if(!start||!end)throw Error('Policy time does not exist in UK London time.');if(start>=end)throw Error('Policy end time must be later than start time.');
  if(!['Temporary Car','Temporary Van','Learner Driver','Impound','Motorhome','Drive Away'].includes(data.policyType)||!['Comprehensive','Third Party Only'].includes(data.coverageType)||!['Wakam','ERS Syndicate','Crawford'].includes(data.underwriter))throw Error('Invalid policy type, coverage or underwriter.');
  if(data.status!==undefined&&!['Upcoming','Active','Expired','Cancelled'].includes(data.status))throw Error('Invalid policy status.');
  if(data.internalNotes!==undefined&&(typeof data.internalNotes!=='string'||data.internalNotes.length>5000))throw Error('Invalid policy notes.');
@@ -48,9 +49,10 @@ function prepare(body,old={}) {
 async function conflict(customerId,vehicleId,data,except) {
  // Same-project check, equivalent to the existing policy overlap rule. No Cuvva policy is modified.
  const rows=await GoShortyPolicy.find({project:'goshorty',status:{$ne:'Cancelled'},$or:[{customerId},{vehicleId}],...(except?{_id:{$ne:except}}:{})}).lean();
- const t=(date,time)=>new Date(`${new Date(date).toISOString().slice(0,10)}T${time}:00Z`).getTime();
+ const t=(date,time)=>policyDateTimeToInstant(date,time)?.getTime();
  const start=t(data.startDate,data.startTime),end=t(data.endDate,data.endTime);
- return rows.find(p=>start<t(p.endDate,p.endTime)&&end>t(p.startDate,p.startTime));
+ // A legacy row with an unresolvable London time cannot be safely ruled out.
+ return rows.find(p=>{const rowStart=t(p.startDate,p.startTime),rowEnd=t(p.endDate,p.endTime);return rowStart===undefined||rowEnd===undefined||(start<rowEnd&&end>rowStart)});
 }
 async function attemptMail(policyId, creatorId) {
  try { const result=await sendPolicyTestEmail(policyId,creatorId); console.info('[goshorty-mail] outcome:',result.status, result.reason || 'none'); return result; }

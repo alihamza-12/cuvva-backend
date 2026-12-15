@@ -5,27 +5,32 @@ const bcrypt = require("bcryptjs");
 const GoShortyUser = require("../models/GoShortyUser");
 const Policy = require("../models/Policy");
 const GoShortyPolicy = require("../models/GoShortyPolicy");
+const GoShortyPolicyHistory = require("../models/GoShortyPolicyHistory");
 const Vehicle = require("../models/Vehicle");
-const { getPolicyWindow } = require("../utils/policyStatus");
+const { getPolicyWindow } = require("../utils/goShortyPolicyStatus");
 const { verifyJWT, authorizeRoles } = require("../middlewares/auth");
 const router = express.Router();
 router.use(verifyJWT, authorizeRoles("Super Admin"));
 const fields = "fullName email role status project createdAt createdBy suspendedAt suspendedUntil suspendedBy expiresAt phone additionalPhones address lastFourDigits drivingLicenceNumber dateOfBirth gender clientReference";
 const filterFor = req => ({ _id: req.params.id, project: "goshorty", createdBy: req.user._id, role: { $in: ["Customer", "Sub Admin"] } });
 router.use("/:id", (req, res, next) => /^[a-f\d]{24}$/i.test(req.params.id) ? next() : res.status(400).json({ message: "Invalid account id." }));
-// Only live GoShorty policies are used here; Cuvva customer/history tables are never queried.
+// Merge live GoShorty policies with GoShorty retention history; never query Cuvva history.
 router.get("/:id/vehicles", async (req, res, next) => {
   try {
     const customer = await GoShortyUser.findOne({ ...filterFor(req), role: "Customer" }).select("_id").lean();
     if (!customer) return res.status(404).json({ success: false, message: "Customer not found." });
     const policies = await GoShortyPolicy.find({ project: "goshorty", createdBy: req.user._id, customerId: customer._id })
       .select("vehicleId policyNumber startDate endDate startTime endTime").lean();
+    const archived = await GoShortyPolicyHistory.find({ project: "goshorty", createdBy: req.user._id, customerId: customer._id }).lean();
+    // An archive may exist while a deletion is retrying; never count a live policy twice.
+    const liveIds = new Set(policies.map(policy => String(policy._id)));
+    const all = [...policies, ...archived.filter(item => !liveIds.has(String(item._id))).map(item => ({ ...item, archived: true }))];
     const history = new Map();
-    for (const policy of policies) {
+    for (const policy of all) {
       if (!policy.vehicleId) continue;
       const key = String(policy.vehicleId);
-      const window = getPolicyWindow(policy);
-      const used = window ? new Date(window.endMs) : policy.endDate || null;
+      const window = policy.archived ? null : getPolicyWindow(policy);
+      const used = policy.archived ? policy.lastUsedAt : window ? new Date(window.endMs) : policy.endDate || null;
       const existing = history.get(key);
       if (!existing) history.set(key, { lastUsedAt: used, policyCount: 1, lastPolicyNumber: policy.policyNumber });
       else {

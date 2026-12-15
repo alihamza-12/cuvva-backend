@@ -16,6 +16,9 @@ assert.equal((await req('/api/management/goshorty-users/'+gsSub._id+'/vehicles',
 assert.equal((await req('/api/management/goshorty-users/invalid/vehicles',admin)).status,400);
 r=await req(historyPath,admin);assert.equal(r.status,200);assert.deepEqual(r.body.vehicles,[]);
 assert.equal((await req('/api/goshorty-policies',null)).status,401);assert.equal((await req('/api/goshorty-policies',sub)).status,403);assert.equal((await req('/api/goshorty-policies',admin,'POST',{...payload,customerId:String(cuvva._id)})).status,404);assert.equal((await req('/api/goshorty-policies',admin,'POST',{...payload,customerId:String(otherCustomer._id)})).status,404);assert.equal((await req('/api/goshorty-policies',admin,'POST',{...payload,project:'cuvva'})).status,400);assert.equal((await req('/api/goshorty-policies',admin,'POST',{...payload,startDate:'2030-02-30'})).status,400);
+// London spring-forward gap does not exist, regardless of server/device timezone.
+const missingHour=await req('/api/goshorty-policies',admin,'POST',{...payload,startDate:'2026-03-29',endDate:'2026-03-29',startTime:'01:30',endTime:'03:30'});
+assert.equal(missingHour.status,400);assert.match(missingHour.body.message,/UK London time/);
 r=await req('/api/goshorty-policies',admin,'POST',payload);assert.equal(r.status,201,JSON.stringify(r.body));const p=r.body.policy;assert.match(p.policyNumber,/^GSA53402\d{5}$/);assert.match(p.quoteReference,/^13174-54023-\d{5}$/);assert.equal(await Policy.findById(p._id),null);assert.equal((await GS.findById(customer._id)).lastFourDigits,'1234');assert.equal((await User.findById(cuvva._id)).lastFourDigits,undefined);
 // Exercise retry against a stubbed transport, with no real provider calls.
 const nodemailer=require('nodemailer');let sends=0, seen=[],messages=[];let release;let started;
